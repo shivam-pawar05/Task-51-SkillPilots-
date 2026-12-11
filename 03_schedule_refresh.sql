@@ -1,0 +1,51 @@
+-- Run on LOGICAL STANDBY as reporting schema.
+CREATE OR REPLACE PROCEDURE REFRESH_REPORTING_MV AS
+  V_AUDIT_ID NUMBER;
+BEGIN
+  INSERT INTO REPORT_REFRESH_AUDIT
+    (OBJECT_NAME, REFRESH_STARTED, REFRESH_STATUS, DETAILS)
+  VALUES
+    ('MV_SALES_REPORT', SYSTIMESTAMP, 'RUNNING', 'Fast refresh started')
+  RETURNING AUDIT_ID INTO V_AUDIT_ID;
+  COMMIT;
+
+  BEGIN
+    DBMS_MVIEW.REFRESH('MV_SALES_REPORT', 'F', atomic_refresh => TRUE);
+    UPDATE REPORT_REFRESH_AUDIT
+       SET REFRESH_FINISHED = SYSTIMESTAMP,
+           REFRESH_STATUS = 'SUCCESS',
+           DETAILS = 'Fast refresh completed'
+     WHERE AUDIT_ID = V_AUDIT_ID;
+    COMMIT;
+  EXCEPTION WHEN OTHERS THEN
+    UPDATE REPORT_REFRESH_AUDIT
+       SET REFRESH_FINISHED = SYSTIMESTAMP,
+           REFRESH_STATUS = 'FAILED',
+           DETAILS = SUBSTR(SQLERRM, 1, 2000)
+     WHERE AUDIT_ID = V_AUDIT_ID;
+    COMMIT;
+    RAISE;
+  END;
+END;
+/
+
+BEGIN
+  DBMS_SCHEDULER.CREATE_JOB(
+    job_name => 'JOB_REFRESH_SALES_REPORT',
+    job_type => 'STORED_PROCEDURE',
+    job_action => 'REFRESH_REPORTING_MV',
+    start_date => SYSTIMESTAMP,
+    repeat_interval => 'FREQ=MINUTELY;INTERVAL=15',
+    enabled => FALSE,
+    auto_drop => FALSE,
+    comments => 'Refresh reporting MV every 15 minutes'
+  );
+END;
+/
+
+-- Test manually first, then enable after DBA approval:
+-- BEGIN
+--   REFRESH_REPORTING_MV;
+--   DBMS_SCHEDULER.ENABLE('JOB_REFRESH_SALES_REPORT');
+-- END;
+-- /
